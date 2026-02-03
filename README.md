@@ -90,9 +90,107 @@ Before deploying AgentWatch, ensure you have the following:
 
 - **AWS Account** with appropriate permissions to create Lambda functions, IAM roles, EventBridge rules, and API Gateway resources
 - **AWS CLI** installed and configured with credentials
-- **Python 3.11+** for local development and testing
-- **Cognito User Pool** configured with OAuth 2.0 client credentials (M2M authentication recommended) or username/password authentication
+- **Python 3.10+** for local development and AgentCore CLI
 - **Slack Workspace** with permissions to create and configure apps
+- **Cognito User Pool** (for manual deployment only) - configured with OAuth 2.0 client credentials (M2M authentication recommended) or username/password authentication. *Note: CloudFormation deployment creates this automatically.*
+
+### Deployment Options
+
+AgentWatch offers two deployment paths:
+
+| Option | Best For | What It Does |
+|--------|----------|--------------|
+| **CloudFormation (Recommended)** | Quick setup, production deployments | One-click deployment of all AWS resources |
+| **Manual Deployment** | Learning, customization | Step-by-step setup with full control |
+
+---
+
+## Option A: CloudFormation Deployment (Recommended)
+
+The CloudFormation deployment creates all required AWS resources with a single command.
+
+### A1. Create Slack App
+
+1. Go to https://api.slack.com/apps and click **Create New App**
+2. Choose **From scratch**, name it "AgentWatch", select your workspace
+3. Enable **Incoming Webhooks** and add a webhook to your channel
+4. Copy the **Webhook URL**
+5. Go to **Basic Information** and copy the **Signing Secret**
+
+### A2. Deploy CloudFormation Stack
+
+```bash
+cd deployment/cloudformation
+./deploy-stack.sh
+```
+
+The script will prompt for:
+- Slack Webhook URL
+- Slack Signing Secret
+- Cognito Domain Prefix (unique identifier)
+
+### A3. Deploy AgentCore Runtime
+
+```bash
+# From project root
+pip install bedrock-agentcore-starter-toolkit
+agentcore configure -e ambient_agent.py
+agentcore launch --agent AgentWatch
+```
+
+### A4. Update Stack with AgentCore URL
+
+After AgentCore deployment, update the stack with the runtime URL:
+
+```bash
+aws cloudformation update-stack \
+  --stack-name agentwatch \
+  --use-previous-template \
+  --parameters \
+    ParameterKey=SlackWebhookUrl,UsePreviousValue=true \
+    ParameterKey=SlackSigningSecret,UsePreviousValue=true \
+    ParameterKey=CognitoDomainPrefix,UsePreviousValue=true \
+    ParameterKey=AgentCoreRuntimeUrl,ParameterValue="YOUR_AGENTCORE_URL" \
+  --capabilities CAPABILITY_NAMED_IAM
+```
+
+### A5. Configure Slack Slash Command
+
+1. Go to your Slack app → **Slash Commands**
+2. Create `/ask` command
+3. Set Request URL to the `SlackCommandEndpoint` from stack outputs
+4. Save changes
+
+### A6. Add AgentCore Permissions
+
+```bash
+aws iam put-role-policy \
+  --role-name <YOUR_AGENTCORE_ROLE> \
+  --policy-name CloudWatchMonitoringAccess \
+  --policy-document '{
+    "Version": "2012-10-17",
+    "Statement": [{
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:DescribeAlarms",
+        "cloudwatch:ListDashboards",
+        "cloudwatch:GetDashboard",
+        "logs:DescribeLogGroups",
+        "logs:FilterLogEvents",
+        "logs:GetLogEvents"
+      ],
+      "Resource": "*"
+    }]
+  }'
+```
+
+For more details, see [deployment/cloudformation/README.md](deployment/cloudformation/README.md).
+
+---
+
+## Option B: Manual Deployment
+
+For more control over the deployment process, follow these detailed steps.
 
 ### Step 1: Create and Configure Slack App
 
@@ -130,10 +228,16 @@ Save the following values from your Cognito configuration:
 - Resource Server ID (if using custom scopes)
 - User Pool ID, Client ID, and user credentials (for username/password auth)
 
-In this example, we use the following:
+First, install the dependencies:
 
+```bash
+uv sync
 ```
-python idp_setup/setup_cognito.py
+
+Then run the Cognito setup script:
+
+```bash
+uv run python idp_setup/setup_cognito.py
 ```
 
 The results will be stored in a `cognito_config.json` file. 
@@ -143,39 +247,100 @@ The results will be stored in a `cognito_config.json` file.
 Before deploying to AgentCore Runtime, test the agent locally to ensure it works correctly with your AWS environment.
 
 1. Clone this repository and navigate to the project directory
-2. Install dependencies using `uv`:
-   ```bash
-   uv sync
-   ```
-3. Configure your AWS credentials and ensure you have access to CloudWatch, Lambda, and other services the agent will monitor
-4. Run the agent locally:
+2. Configure your AWS credentials and ensure you have access to CloudWatch, Lambda, and other services the agent will monitor
+3. Run the agent locally:
    ```bash
    uv run python ambient_agent.py
    ```
-5. Test the agent by sending sample prompts and verifying it can access your AWS resources
+4. Test the agent by sending sample prompts:
+
+   Open another terminal in the same directory and start a Python interactive session:
+   ```bash
+   uv run python3
+   ```
+
+   Then test the agent with sample prompts:
+   ```python
+   >>> from ambient_agent import agent_handler
+   >>> response = agent_handler({"prompt": "List my CloudWatch dashboards", "session_id": "test"})
+   >>> print(response)
+   ```
+
+   Try different prompts to verify the agent can access your AWS resources:
+   ```python
+   >>> response = agent_handler({"prompt": "What is the status of my CloudWatch alarms?", "session_id": "test"})
+   >>> print(response)
+   ```
+
+   Exit the Python session when done:
+   ```python
+   >>> exit()
+   ```
+
+5. Verify that the agent responds appropriately and can successfully query your AWS environment
 
 ### Step 4: Deploy Agent to AgentCore Runtime
 
 Deploy the agent to AgentCore Runtime to make it available as a secure HTTP endpoint.
 
-1. Ensure you have the AgentCore CLI installed and configured
+1. Install the AgentCore CLI in the uv environment:
+   ```bash
+   uv add bedrock-agentcore-starter-toolkit
+   ```
 
 2. Update the `config.yaml` file with your model preferences and tool configurations
 
-3. configure the agent:
+3. Configure the agent:
    ```bash
-   # Follow AgentCore deployment documentation
-   agentcore configure -e ambient_agent.py
+   uv run agentcore configure -e ambient_agent.py
    ```
-   When you run the command above, provide the values for the arn, code/container deployment, name of the agent, enter the credentials information from Step 2 above (use the `cognito_config.json` file for this) and view the `bedrock_agentcore.yaml` file created.
+   When prompted during configuration, provide the following values:
+
+   **Basic Configuration:**
+   - **Agent Name**: `AgentWatch` (or your preferred name)
+   - **Deployment Type**: Choose `direct_code_deploy`
+   - **Execution Role ARN**: Your AWS IAM role ARN for AgentCore Runtime
+
+   **OAuth Configuration** (use values from your `cognito_config.json` file):
+   - **OAuth discovery URL**: Use the `discovery_url` value from your cognito_config.json
+     ```
+     https://cognito-idp.us-east-1.amazonaws.com/us-east-1_XXXXXXXXX/.well-known/openid-configuration
+     ```
+   - **Allowed OAuth client IDs**: Use the `client_id` value from your cognito_config.json
+     ```
+     your_client_id_here
+     ```
+   - **Allowed OAuth audience**: Use the `resource_server_id` value from your cognito_config.json
+     ```
+     your_resource_server_id_here
+     ```
+
+   After configuration completes, verify the `.bedrock_agentcore.yaml` file was created with your settings.
 
 4. Launch the agent on AgentCore Runtime:
+   ```bash
+   uv run agentcore launch
+   ```
 
-```
-agentcore launch
-```
+5. Get the AgentCore Runtime URL for Lambda configuration:
 
-5. After deployment, save the AgentCore Runtime URL - you'll need this for the Lambda configuration
+   After deployment, you need to get the correct runtime URL. Use the provided script:
+   ```bash
+   uv run python get_agent_url.py
+   ```
+
+   When prompted, enter your Bedrock AgentCore ARN from the `.bedrock_agentcore.yaml` file:
+   ```
+   Enter your Bedrock AgentCore ARN: arn:aws:bedrock-agentcore:us-east-1:ACCOUNT_ID:runtime/AgentWatch-XXXXX
+   ```
+
+   The script will output the invocation URL that you'll need for the Lambda configuration:
+   ```
+   Invocation URL:
+   https://bedrock-agentcore.us-east-1.amazonaws.com/runtimes/arn%3Aaws%3A...../invocations?qualifier=DEFAULT
+   ```
+
+   Copy this URL - you'll use it as `AGENTCORE_RUNTIME_URL` in your `.env` file.
 
 ### Step 5: Configure Environment Variables
 
@@ -246,6 +411,66 @@ Go to your Slack workspace and try the slash command:
 ```
 
 The agent should respond with current information from your AWS environment.
+
+---
+
+## Redeploying After Code Changes
+
+When you make changes to the agent code, redeploy to AgentCore:
+
+```bash
+# Using the provided script
+./deployment/redeploy_agentcore.sh --wait
+
+# Or directly with agentcore CLI
+agentcore launch --agent AgentWatch
+```
+
+The DEFAULT endpoint automatically points to the latest version.
+
+---
+
+## Troubleshooting
+
+### Architecture Mismatch on Apple Silicon Macs (ARM64)
+
+If you encounter an error like this when running the agent:
+
+```
+ImportError: dlopen(.../_pydantic_core.cpython-312-darwin.so, 0x0002): tried: '...'
+(mach-o file, but is an incompatible architecture (have 'x86_64', need 'arm64'))
+```
+
+This means your terminal is running under Rosetta (x86_64 emulation) instead of native ARM64 mode. This causes Python packages to be installed for the wrong architecture.
+
+**To verify the issue**, run:
+```bash
+arch
+```
+
+If it shows `i386` or `x86_64` instead of `arm64`, your terminal is running in emulation mode.
+
+**Fix for PyCharm's built-in terminal:**
+
+1. Go to **Settings/Preferences > Tools > Terminal**
+2. Change the **Shell path** from `/bin/zsh` to:
+   ```
+   /usr/bin/arch -arm64 /bin/zsh
+   ```
+3. Close and reopen the terminal tab
+4. Verify with `arch` (should now show `arm64`)
+
+**Fix for macOS Terminal app:**
+
+1. Open Finder and navigate to Applications > Utilities
+2. Right-click on Terminal > **Get Info**
+3. Uncheck **"Open using Rosetta"**
+4. Restart Terminal
+
+**After fixing the terminal**, recreate the virtual environment:
+```bash
+rm -rf .venv && uv venv && uv sync
+```
 
 ## Conclusion
 
